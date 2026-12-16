@@ -65,4 +65,5 @@ bundle의 코스 하나:
 - 공개 내용이 바뀌면 version을 트랜잭션당 한 번 올리고, 변경 이력에 관리자 이메일과 전후 값을 남긴다.
 - 지점 공개·해제, 좌표·묶음 변경, 순서 저장, 코스 공개·복제 뒤 2초 안에 경로를 다시 계산한다. 카카오 길찾기가 실패하면 한 번 더 시도하고, 그래도 실패하거나 직선의 3배를 넘으면 `needs_check`로 남긴다.
 - 이탈 반경 검사(2026-12-13 추가): 지점 저장(POST·PATCH spots)과 코스 도로 유형 변경(PATCH groups의 road_profile) 때, 실효 이탈 반경(exit_radius)이 실효 진입 반경(enter_radius ?? 코스 프리셋, contracts/rules.json)보다 크지 않은 지점이 생기면 400으로 막는다. 응답은 `{ error, field: "exit_radius" 또는 "road_profile", constraint: "exit_gt_enter", spots?: [{ id, code, exit_radius, enter_radius }] }` (spots[].enter_radius는 새 프리셋을 넣은 실효 진입 반경). 반경 허용 범위도 rules.json에서 읽는다.
-- 업로드 사진은 긴 변 1600px JPEG로 다시 만들고 EXIF를 지운다. 관리자 웹은 올리기 전에 브라우저에서 300KB 안팎으로 줄여 ngrok 데이터를 아낀다.
+- 업로드 사진은 긴 변 1600px 이하 JPEG로 다시 만들고 EXIF를 지운다(크기 맞추기로 긴 변이 더 줄 수 있음, 아래 항목). 관리자 웹은 올리기 전에 브라우저에서 300KB 안팎으로 줄여 ngrok 데이터를 아낀다.
+- 사진 크기 맞추기(2026-12-14 추가, M6 D2): 다시 만든 JPEG가 rules.json `admin_warnings.upload_target_kb`를 넘으면 서버가 품질을 낮추고, 그래도 넘으면 긴 변을 줄여 목표 안으로 맞춘다. 끝까지 못 맞추면 가장 작은 결과를 저장하고 성공 응답에 `size_warning: { bytes, target_bytes }`를 더한다(지점 사진 POST images, 대표 사진 POST cover 모두). 목표 안이면 `size_warning`은 없다. 성공 응답의 기존 필드는 그대로 둔다.

@@ -4,7 +4,7 @@ import { loadConfig } from './config.mjs';
 import { createPgDb } from './db.mjs';
 import { migrate } from './migrate.mjs';
 import { createApp } from './app.mjs';
-import { loadRules } from './rules.mjs';
+import { loadRules, uploadTargetBytes } from './rules.mjs';
 import { createKakaoDirections } from './services/directions.mjs';
 import { createMediaStore } from './services/media.mjs';
 
@@ -17,6 +17,17 @@ try {
   console.error(`서버를 시작하지 않습니다. ${e.message}`);
   process.exit(1);
 }
+// 사진 설정(IMAGE_QUALITY, IMAGE_MAX_EDGE 등)이 잘못됐으면 DB에 붙기 전에 멈춘다
+let media;
+try {
+  media = createMediaStore({
+    mediaDir: config.mediaDir, maxEdge: config.imageMaxEdge, quality: config.imageQuality,
+    maxInputPixels: config.imageMaxInputPixels, targetBytes: uploadTargetBytes(rules), fit: config.imageFit,
+  });
+} catch (e) {
+  console.error(`서버를 시작하지 않습니다. ${e.message}`);
+  process.exit(1);
+}
 const db = await createPgDb(config.databaseUrl);
 await migrate(db);
 
@@ -25,7 +36,7 @@ const app = createApp({
   config,
   rules,
   directions: createKakaoDirections({ restKey: config.kakaoRestKey }),
-  media: createMediaStore({ mediaDir: config.mediaDir, maxEdge: config.imageMaxEdge, quality: config.imageQuality }),
+  media,
 });
 
 const server = http.createServer(app);

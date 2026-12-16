@@ -1,12 +1,12 @@
 // 코스 편집: 제목, 한 줄 설명, 본문(마크다운 미리보기), 도로 유형, 대표 사진, 공개 상태. 바뀐 필드만 PATCH 한다.
 import { useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, errorMessage, mediaUrl, type Group, type GroupDetail, type Status } from '../../api'
+import { api, errorMessage, mediaUrl, type Group, type GroupDetail, type SizeWarning, type Status } from '../../api'
 import {
   Alert, Button, Field, Loading, PageHeader, StatusBadge, useConfirm, useToast,
 } from '../../components/ui'
 import { useApi } from '../../hooks/useApi'
-import { formatBytes, shrinkImage } from '../../lib/image'
+import { formatBytes, shrinkImage, sizeWarningMessage, splitSizeWarning } from '../../lib/image'
 import { formatDateTime } from '../../lib/format'
 import { renderMarkdown } from '../../lib/markdown'
 import { ROAD_PROFILES, isSummaryTooLong, roadProfileLabel, rules, type RoadProfile } from '../../lib/rules'
@@ -51,6 +51,7 @@ function GroupEditor({ detail, onSaved }: { detail: GroupDetail; onSaved: (row: 
   const [coverBusy, setCoverBusy] = useState(false)
   const [coverError, setCoverError] = useState<string | null>(null)
   const [coverInfo, setCoverInfo] = useState<string | null>(null)
+  const [coverWarning, setCoverWarning] = useState<SizeWarning | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const base = detail // 서버에 저장된 값 (저장·상태 변경 뒤 onSaved로 갱신된다)
@@ -110,10 +111,12 @@ function GroupEditor({ detail, onSaved }: { detail: GroupDetail; onSaved: (row: 
     setCoverBusy(true)
     setCoverError(null)
     setCoverInfo(null)
+    setCoverWarning(null)
     try {
       const shrunk = await shrinkImage(file)
-      const row = await api.uploadGroupCover(base.id, shrunk.blob)
+      const { row, warning } = splitSizeWarning(await api.uploadGroupCover(base.id, shrunk.blob))
       onSaved(row)
+      setCoverWarning(warning)
       setCoverInfo(shrunk.original
         ? `${formatBytes(file.size)} 그대로 올렸습니다`
         : `${formatBytes(file.size)} → ${formatBytes(shrunk.blob.size)} (${shrunk.width}×${shrunk.height})로 줄여 올렸습니다`)
@@ -258,6 +261,11 @@ function GroupEditor({ detail, onSaved }: { detail: GroupDetail; onSaved: (row: 
             </label>
             <p className="small muted">올리기 전에 브라우저에서 {rules.admin_warnings.upload_target_kb}KB 안팎으로 줄입니다.</p>
             {coverInfo && <p className="small">{coverInfo}</p>}
+            {coverWarning && (
+              <Alert kind="warning" title="대표 사진이 목표 크기보다 큽니다" onClose={() => setCoverWarning(null)}>
+                {sizeWarningMessage(coverWarning)}
+              </Alert>
+            )}
             {coverError && <Alert kind="error" title="사진을 올리지 못했습니다" onClose={() => setCoverError(null)}>{coverError}</Alert>}
           </section>
 

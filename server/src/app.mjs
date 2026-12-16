@@ -19,6 +19,10 @@ const MAX_LISTED_SPOTS = 10;
 // 상태 코드나 헤더를 정해서 답할 때만 쓴다. 그 밖에는 값을 그대로 돌려주면 200 JSON이 된다
 const reply = ({ status, body, headers }) => ({ [REPLY]: true, status, body, headers });
 
+// 사진을 목표 크기(rules.json admin_warnings.upload_target_kb) 안으로 못 맞췄으면 성공 응답에 size_warning을 더한다
+// (contracts/api.md '사진 크기 맞추기'). 목표 안이면 기존 응답 그대로
+const withSizeWarning = (row, saved) => (saved.sizeWarning ? { ...row, size_warning: saved.sizeWarning } : row);
+
 // rules: contracts/rules.json을 loadRules로 읽은 값 (server.mjs가 시작할 때 읽는다)
 export function createApp({ db, config, rules, directions, media, fetchImpl = fetch, log = console.error }) {
   if (!rules) throw new Error('createApp: rules(contracts/rules.json)가 필요합니다');
@@ -176,7 +180,7 @@ export function createApp({ db, config, rules, directions, media, fetchImpl = fe
     const saved = await media.saveImage(await readImage(req), `groups/${id}`);
     const row = await asAdmin(a, (q) => updateRow(q, 'groups', id, { cover_path: saved.path }));
     await removeIfUnused([old.cover_path]);
-    return row;
+    return withSizeWarning(row, saved);
   }));
 
   // ---- 지점 ------------------------------------------------------------------
@@ -251,7 +255,7 @@ export function createApp({ db, config, rules, directions, media, fetchImpl = fe
         `insert into spot_images (spot_id, path, caption, width, height, bytes, sort_order)
          values ($1, $2, $3, $4, $5, $6, (select coalesce(max(sort_order), 0) + 1 from spot_images where spot_id = $1))
          returning *`, [id, saved.path, caption, saved.width, saved.height, saved.bytes])).rows[0]);
-      return reply({ status: 201, body: row });
+      return reply({ status: 201, body: withSizeWarning(row, saved) });
     } catch (e) {
       await media.remove([saved.path]);
       throw e;
@@ -350,8 +354,10 @@ export function createApp({ db, config, rules, directions, media, fetchImpl = fe
   }
 
   async function handle(req, res) {
-    const url = new URL(req.url, 'http://local');
+    let url;
     try {
+      // '//[' 같은 경로는 URL로 풀리지 않는다. try 안에서 400으로 답한다 (처리되지 않은 rejection이 되지 않게)
+      try { url = new URL(req.url, 'http://local'); } catch { throw new HttpError(400, '잘못된 경로입니다'); }
       const found = router.match(req.method, url.pathname);
       if (!found) throw new HttpError(404, '없는 경로입니다');
       if (found.methodNotAllowed) throw new HttpError(405, '허용하지 않는 메서드입니다');
@@ -367,7 +373,7 @@ export function createApp({ db, config, rules, directions, media, fetchImpl = fe
       if (mapped) {
         sendJson(res, mapped.status, { error: mapped.message, ...mapped.extra });
       } else {
-        log(`[${req.method} ${url.pathname}] ${e?.stack || e}`);
+        log(`[${req.method} ${url?.pathname ?? req.url}] ${e?.stack || e}`);
         sendJson(res, 500, { error: '서버 오류가 났습니다' });
       }
     }

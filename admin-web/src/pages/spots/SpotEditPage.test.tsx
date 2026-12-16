@@ -274,6 +274,57 @@ describe('지점 편집', () => {
     expect(await screen.findByText(/원본 3\.0MB/)).toBeTruthy()
     expect(screen.getByText(/줄인 크기 250KB \(1600×1200\)/)).toBeTruthy()
     await waitFor(() => expect(screen.getAllByTestId('spot-image')).toHaveLength(2))
+    expect(screen.queryByText(/목표 크기보다 큰 사진/)).toBeNull()
+  })
+
+  it('서버가 목표 크기 안으로 못 맞추면(size_warning) 저장 크기·목표 크기와 데이터 경고를 보여 준다', async () => {
+    mocks.shrinkImage.mockResolvedValue({ blob: new Blob([new Uint8Array(290 * 1024)], { type: 'image/jpeg' }), width: 1600, height: 1200, original: false })
+    mocks.api.uploadSpotImage.mockResolvedValue({
+      id: 'i2', spot_id: 's9', path: 'spots/s9/b.jpg', caption: '', sort_order: 2, width: 800, height: 600, bytes: 420 * 1024, created_at: '',
+      size_warning: { bytes: 420 * 1024, target_bytes: 300 * 1024 },
+    })
+    renderAt('/spots/s9')
+    await screen.findAllByRole('button', { name: '저장' })
+    const file = new File([new Uint8Array(3 * 1024 * 1024)], 'noisy.jpg', { type: 'image/jpeg' })
+    fireEvent.change(screen.getByLabelText('사진 파일 고르기'), { target: { files: [file] } })
+    const title = await screen.findByText('목표 크기보다 큰 사진 1장')
+    const box = title.closest('.alert') as HTMLElement
+    expect(box.className).toContain('alert-warning')
+    expect(box.textContent).toContain('noisy.jpg')
+    expect(box.textContent).toContain('서버에 420KB로 저장했습니다')
+    expect(box.textContent).toContain('목표 300KB')
+    expect(box.textContent).toContain('앱이 받는 데이터가 늘어납니다')
+    expect(screen.getByText(/목표 크기 초과 \(저장 420KB\)/)).toBeTruthy()
+    // 사진 목록에는 행만 들어가고 업로드 자체는 성공으로 본다
+    await waitFor(() => expect(screen.getAllByTestId('spot-image')).toHaveLength(2))
+    expect(screen.getByText(/· 완료/)).toBeTruthy()
+    fireEvent.click(within(box).getByRole('button', { name: '닫기' }))
+    expect(screen.queryByText('목표 크기보다 큰 사진 1장')).toBeNull()
+  })
+
+  it('여러 장 중 일부만 size_warning이면 그 사진들만 경고하고, 업로드 기록 20줄을 넘어도 경고는 잘리지 않는다', async () => {
+    mocks.shrinkImage.mockResolvedValue({ blob: new Blob([new Uint8Array(290 * 1024)], { type: 'image/jpeg' }), width: 1600, height: 1200, original: false })
+    const warnAt = new Set([2, 21, 23]) // 1부터 센 순서. 21·23번째는 예전 기록 20줄 한도 밖
+    let n = 0
+    mocks.api.uploadSpotImage.mockImplementation(async () => {
+      n += 1
+      const row = { id: `n${n}`, spot_id: 's9', path: `spots/s9/n${n}.jpg`, caption: '', sort_order: n + 1, width: 1600, height: 1200, bytes: 280 * 1024, created_at: '' }
+      return warnAt.has(n) ? { ...row, bytes: (400 + n) * 1024, size_warning: { bytes: (400 + n) * 1024, target_bytes: 300 * 1024 } } : row
+    })
+    renderAt('/spots/s9')
+    await screen.findAllByRole('button', { name: '저장' })
+    const files = Array.from({ length: 23 }, (_, i) => new File([new Uint8Array(10)], `p${i + 1}.jpg`, { type: 'image/jpeg' }))
+    fireEvent.change(screen.getByLabelText('사진 파일 고르기'), { target: { files } })
+    await waitFor(() => expect(screen.getAllByTestId('spot-image')).toHaveLength(24))
+    const title = await screen.findByText('목표 크기보다 큰 사진 3장')
+    const items = within(title.closest('.alert') as HTMLElement).getAllByRole('listitem').map((li) => li.textContent ?? '')
+    expect(items).toHaveLength(3)
+    expect(items[0]).toMatch(/^p2\.jpg: 서버에 402KB로 저장했습니다/)
+    expect(items[1]).toMatch(/^p21\.jpg: 서버에 421KB/)
+    expect(items[2]).toMatch(/^p23\.jpg: 서버에 423KB/)
+    // 한 번에 고른 23장은 업로드 기록에도 모두 남는다
+    expect(within(screen.getByRole('list', { name: '업로드 기록' })).getAllByRole('listitem')).toHaveLength(23)
+    expect(screen.getAllByText(/목표 크기 초과/)).toHaveLength(3)
   })
 
   it('사진 순서를 바꾸면 sort_order를 다시 매긴다', async () => {

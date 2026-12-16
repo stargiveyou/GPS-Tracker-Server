@@ -29,7 +29,7 @@ PostgreSQL → 맥미니 안에서만 열림
 5. 관리자 계정: `npm run create-admin -- 이메일` (비밀번호는 화면에 안 보이게 입력, 10자 이상)
 6. `npm start` 로 확인 → `curl http://127.0.0.1:8787/api/health`
 7. 상시 실행: `launchd/com.gps.api.plist` 의 경로를 고쳐 `~/Library/LaunchAgents/` 에 넣고 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.gps.api.plist`
-8. nginx: `nginx/gps.conf` 의 location 세 개를 기존 설정에 넣고 `nginx -t && nginx -s reload`
+8. nginx: `nginx/gps.conf` 의 location 세 개(각 location 안의 보안 헤더 줄 포함)와 gzip 여섯 줄을 기존 server 블록에 넣고 `nginx -t && nginx -s reload`
 
 ## DB 백업 (Husky가 복원 확인)
 
@@ -69,5 +69,6 @@ REQUIRE_PG=1 npm test
 - 관리자 세션: HttpOnly·Secure·SameSite=Strict 쿠키, DB에는 토큰의 sha256만 저장
 - 관리자 쓰기 요청은 `X-GPS-Admin: 1` 헤더가 있어야 한다 (다른 사이트에서 위조한 요청 차단)
 - 로그인 실패 5번이면 그 IP는 15분 잠김
-- 업로드 사진은 긴 변 1600px JPEG로 다시 만들고 EXIF(촬영 위치 포함)를 지운다
+- 업로드 사진은 긴 변 1600px JPEG로 다시 만들고 EXIF(촬영 위치 포함)를 지운다. 투명한 부분은 흰 바탕에 합성한다. 가로×세로가 `imageMaxInputPixels`(src/config.mjs)를 넘으면 400 "해상도가 너무 큽니다". `IMAGE_QUALITY`(1~100 정수)·`IMAGE_MAX_EDGE`(양의 정수)가 잘못됐으면 서버가 시작하지 않는다
+- 다시 만든 JPEG가 목표 크기(contracts/rules.json `admin_warnings.upload_target_kb`)를 넘으면 품질을 낮추고, 그래도 넘으면 긴 변을 줄인다 (단계·최소 긴 변·최대 인코딩 횟수는 `src/config.mjs` 의 `imageFit`). 끝까지 못 맞추면 가장 작은 결과를 저장하고 응답에 `size_warning: { bytes, target_bytes }` 를 더한다 (contracts/api.md '사진 크기 맞추기')
 - 구글 링크 해석은 구글 지도 호스트만 따라간다

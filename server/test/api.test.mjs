@@ -10,8 +10,8 @@ import { startTestDb, hasPostgres, requirePostgres, pgBinDirs } from './support/
 import { createApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { hashPassword } from '../src/auth.mjs';
-import { createMediaStore } from '../src/services/media.mjs';
-import { loadRules } from '../src/rules.mjs';
+import { createMediaStore, fitJpeg } from '../src/services/media.mjs';
+import { loadRules, uploadTargetBytes } from '../src/rules.mjs';
 
 const rules = loadRules();
 
@@ -47,6 +47,10 @@ if (requirePostgres() && !PG_READY) {
 
 const sharp = await loadSharp();
 let pg; let server; let base; let app; let mediaDir;
+// 사진 크기 맞추기: 못 맞추는 경우를 보려고 테스트에서만 목표 크기를 바꿔 넣는다 (null이면 rules.json 값)
+let targetOverride = null;
+const TARGET_BYTES = uploadTargetBytes(rules);
+const IMAGE_FIT = loadConfig({}).imageFit;
 const directionCalls = [];
 let directionsMode = 'ok';
 const fakeDirections = async (from, to) => {
@@ -76,6 +80,41 @@ async function api(method, p, { body, headers = {}, raw, auth = true, admin = tr
   return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : undefined };
 }
 
+function overridableTarget(store) {
+  return { ...store, saveImage: (buf, folder) => store.saveImage(buf, folder, targetOverride ? { targetBytes: targetOverride } : {}) };
+}
+
+// 잡음이 많은 사진 (긴 변 1600px q80로 다시 만들면 목표 크기를 넘는다). 시드가 같으면 같은 사진
+function noisyPhoto(width, height, { seed = 1, orientation } = {}) {
+  const px = Buffer.alloc(width * height * 3);
+  let s = seed;
+  for (let i = 0; i < px.length; i++) {
+    s = (s * 1103515245 + 12345) & 0x7fffffff;
+    px[i] = (s >> 8) & 0xff;
+  }
+  let img = sharp(px, { raw: { width, height, channels: 3 } }).jpeg({ quality: 95 });
+  img = orientation
+    ? img.withMetadata({ orientation })
+    : img.withExif({ IFD0: { Copyright: 'test' }, IFD3: { GPSLatitudeRef: 'N', GPSLatitude: '36/1 30/1 0/1' } });
+  return img.toBuffer();
+}
+
+// 머리글만 width×height인 작은 8비트 흑백 PNG. 픽셀 데이터는 한 줄뿐이다 (실제로 풀면 실패)
+async function headerOnlyPng(width, height) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc32 = (buf) => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => {
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8;
+  const { deflateSync } = await import('node:zlib');
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(Buffer.alloc(width + 1))), chunk('IEND', Buffer.alloc(0))]);
+}
+
 before(async () => {
   if (!PG_READY) return;
   pg = await startTestDb();
@@ -83,7 +122,10 @@ before(async () => {
   const config = { ...loadConfig({}), cookieSecure: false, routeDebounceMs: 0, loginMaxFailures: 3, mediaDir };
   app = createApp({
     db: pg.db, config, rules, directions: fakeDirections, fetchImpl: fakeFetch, log: (m) => { if (process.env.DEBUG_LOG) console.error('LOG', m); },
-    media: createMediaStore({ mediaDir, maxEdge: 1600, quality: 80, sharpImpl: sharp ?? undefined }),
+    media: overridableTarget(createMediaStore({
+      mediaDir, maxEdge: config.imageMaxEdge, quality: config.imageQuality, maxInputPixels: config.imageMaxInputPixels,
+      targetBytes: TARGET_BYTES, fit: config.imageFit, sharpImpl: sharp ?? undefined,
+    })),
   });
   server = http.createServer(app);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -354,8 +396,151 @@ test('사진: 줄여서 저장하고 촬영 위치(EXIF)는 지운다', { skip: 
 
   const notImage = await api('POST', `/api/admin/spots/${spotIds['9']}/images`, { raw: Buffer.from('hello'), headers: { 'content-type': 'image/png' } });
   assert.equal(notImage.status, 400);
+  assert.equal(notImage.body.error, '이미지 파일이 아닙니다');
   const notImageType = await api('POST', `/api/admin/spots/${spotIds['9']}/images`, { raw: Buffer.from('hello'), headers: { 'content-type': 'text/plain' } });
   assert.equal(notImageType.status, 415);
+});
+
+test('사진 크기: 잡음이 많은 큰 사진도 목표 크기(rules.json upload_target_kb) 안으로 맞춘다. EXIF 없음, 회전 보정 유지', { skip: !sharp && 'sharp 없음' }, async () => {
+  const src = await noisyPhoto(1600, 1200);
+  assert.ok((await sharp(src).metadata()).exif, '원본에는 EXIF가 있다');
+  const plain = await sharp(src).jpeg({ quality: 80, mozjpeg: true }).toBuffer();
+  assert.ok(plain.length > TARGET_BYTES, `전제: 1600px q80이면 목표를 넘는다 (${plain.length} > ${TARGET_BYTES})`);
+
+  const r = await api('POST', `/api/admin/spots/${spotIds['8']}/images`, { raw: src, headers: { 'content-type': 'image/jpeg' } });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal(r.body.size_warning, undefined, '목표 안이면 size_warning이 없다');
+  assert.ok(r.body.bytes <= TARGET_BYTES, `${r.body.bytes} <= ${TARGET_BYTES}`);
+  const file = fs.readFileSync(path.join(mediaDir, r.body.path));
+  assert.equal(file.length, r.body.bytes);
+  const meta = await sharp(file).metadata();
+  assert.equal(meta.format, 'jpeg');
+  assert.equal(meta.exif, undefined, '다시 만든 결과에도 EXIF가 없다');
+  assert.deepEqual([meta.width, meta.height], [r.body.width, r.body.height]);
+
+  // EXIF 회전(6: 시계 방향 90도)이 있는 가로 사진 → 세로로 저장. 품질·긴 변을 줄여 다시 만들어도 회전이 유지된다
+  const rotated = await noisyPhoto(1600, 1200, { seed: 7, orientation: 6 });
+  const rr = await api('POST', `/api/admin/spots/${spotIds['8']}/images`, { raw: rotated, headers: { 'content-type': 'image/jpeg' } });
+  assert.equal(rr.status, 201, JSON.stringify(rr.body));
+  assert.ok(rr.body.bytes <= TARGET_BYTES);
+  assert.ok(rr.body.height > rr.body.width, `세로로 저장 (${rr.body.width}×${rr.body.height})`);
+  const rmeta = await sharp(fs.readFileSync(path.join(mediaDir, rr.body.path))).metadata();
+  assert.equal(rmeta.exif, undefined);
+  assert.equal(rmeta.orientation, undefined, '회전 태그 없이 픽셀이 돌아가 있다');
+});
+
+test('사진 크기: 이미 작은 사진은 늘리지도 줄이지도 않고 작게 저장한다', { skip: !sharp && 'sharp 없음' }, async () => {
+  const src = await sharp({ create: { width: 800, height: 600, channels: 3, background: '#3a6' } }).jpeg().toBuffer();
+  const r = await api('POST', `/api/admin/spots/${spotIds['8']}/images`, { raw: src, headers: { 'content-type': 'image/jpeg' } });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.deepEqual([r.body.width, r.body.height], [800, 600]);
+  assert.ok(r.body.bytes < 50 * 1024, `작게 저장 (${r.body.bytes}B)`);
+  assert.equal(r.body.size_warning, undefined);
+});
+
+test('사진 크기: 끝까지 못 맞추면 가장 작은 결과를 저장하고 size_warning을 준다 (지점 사진, 대표 사진)', { skip: !sharp && 'sharp 없음' }, async () => {
+  const src = await noisyPhoto(1600, 1200, { seed: 3 });
+  const g = await api('POST', '/api/admin/groups', { body: { title: '사진 크기 코스' } });
+  assert.equal(g.status, 201);
+  try {
+    targetOverride = 1000; // 1000B: 최저 품질, 긴 변을 줄여도 못 맞춘다
+    const r = await api('POST', `/api/admin/spots/${spotIds['8']}/images`, { raw: src, headers: { 'content-type': 'image/jpeg' } });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.deepEqual(r.body.size_warning, { bytes: r.body.bytes, target_bytes: 1000 });
+    assert.ok(r.body.bytes > 1000);
+    const edge = Math.max(r.body.width, r.body.height);
+    assert.ok(edge < 1600 && edge >= IMAGE_FIT.minEdge, `긴 변을 줄이되 최소값(${IMAGE_FIT.minEdge}) 아래로는 안 줄인다 (${edge})`);
+    assert.ok(r.body.id && r.body.path, '기존 응답 필드는 그대로');
+    const file = fs.readFileSync(path.join(mediaDir, r.body.path));
+    assert.equal(file.length, r.body.bytes);
+    assert.equal((await sharp(file).metadata()).exif, undefined);
+
+    const c = await api('POST', `/api/admin/groups/${g.body.id}/cover`, { raw: src, headers: { 'content-type': 'image/jpeg' } });
+    assert.equal(c.status, 200, JSON.stringify(c.body));
+    assert.equal(c.body.size_warning?.target_bytes, 1000);
+    assert.ok(c.body.size_warning.bytes > 1000);
+    assert.ok(c.body.cover_path);
+    const cover = fs.readFileSync(path.join(mediaDir, c.body.cover_path));
+    assert.equal(cover.length, c.body.size_warning.bytes);
+
+    targetOverride = null;
+    const ok = await api('POST', `/api/admin/groups/${g.body.id}/cover`, { raw: src, headers: { 'content-type': 'image/jpeg' } });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.size_warning, undefined, '대표 사진도 목표 안이면 경고가 없다');
+    assert.ok(fs.statSync(path.join(mediaDir, ok.body.cover_path)).size <= TARGET_BYTES);
+  } finally {
+    targetOverride = null;
+  }
+});
+
+test('사진: 투명한 부분은 흰 바탕에 합성한다 (관리자 웹 브라우저 축소와 같게)', { skip: !sharp && 'sharp 없음' }, async () => {
+  // 왼쪽 절반은 완전 투명(검정 0,0,0,0), 오른쪽 절반은 반투명 빨강(255,0,0, 알파 128)
+  const w = 400; const h = 300;
+  const px = Buffer.alloc(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = w / 2; x < w; x++) px.set([255, 0, 0, 128], (y * w + x) * 4);
+  }
+  const src = await sharp(px, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+  const r = await api('POST', `/api/admin/spots/${spotIds['8']}/images`, { raw: src, headers: { 'content-type': 'image/png' } });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const { data, info } = await sharp(fs.readFileSync(path.join(mediaDir, r.body.path))).raw().toBuffer({ resolveWithObject: true });
+  assert.equal(info.channels, 3, '알파 채널 없는 JPEG');
+  const at = (x, y) => [...data.subarray((y * info.width + x) * 3, (y * info.width + x) * 3 + 3)];
+  const near = (got, want, tol = 10) => got.every((v, i) => Math.abs(v - want[i]) <= tol);
+  assert.ok(near(at(50, 150), [255, 255, 255]), `투명 → 흰색: ${at(50, 150)}`);
+  assert.ok(near(at(350, 150), [255, 127, 127]), `반투명 빨강 → 흰 바탕에 합성한 분홍: ${at(350, 150)}`);
+});
+
+test('사진: 픽셀 한도를 넘는 사진은 400 "해상도가 너무 큽니다"', { skip: !sharp && 'sharp 없음' }, async () => {
+  // 머리글만 20000×20000인 작은 PNG (픽셀을 실제로 풀지 않는다)
+  const png = await headerOnlyPng(20000, 20000);
+  assert.ok(20000 * 20000 > loadConfig({}).imageMaxInputPixels, '전제: 한도를 넘는다');
+  const r = await api('POST', `/api/admin/spots/${spotIds['8']}/images`, { raw: png, headers: { 'content-type': 'image/png' } });
+  assert.equal(r.status, 400);
+  assert.match(r.body.error, /^해상도가 너무 큽니다 \(20000×20000\)/);
+  const c = await api('POST', `/api/admin/groups/${groupId}/cover`, { raw: png, headers: { 'content-type': 'image/png' } });
+  assert.equal(c.status, 400);
+  assert.match(c.body.error, /^해상도가 너무 큽니다/);
+});
+
+test('사진: 한도 안이지만 깨진 사진(잘린 JPEG, 머리글이 실제보다 큰 PNG)은 400 "사진을 읽을 수 없습니다"', { skip: !sharp && 'sharp 없음' }, async () => {
+  const jpeg = await sharp({ create: { width: 800, height: 600, channels: 3, background: '#3a6' } }).jpeg().toBuffer();
+  const truncated = jpeg.subarray(0, Math.floor(jpeg.length / 2));
+  const bigHeader = await headerOnlyPng(4000, 3000);
+  const before = fs.readdirSync(path.join(mediaDir, 'spots', spotIds['8'])).length;
+  for (const [name, buf, type] of [['잘린 JPEG', truncated, 'image/jpeg'], ['머리글이 큰 PNG', bigHeader, 'image/png']]) {
+    const r = await api('POST', `/api/admin/spots/${spotIds['8']}/images`, { raw: buf, headers: { 'content-type': type } });
+    assert.equal(r.status, 400, `${name}: ${JSON.stringify(r.body)}`);
+    assert.equal(r.body.error, '사진을 읽을 수 없습니다', name);
+    const c = await api('POST', `/api/admin/groups/${groupId}/cover`, { raw: buf, headers: { 'content-type': type } });
+    assert.equal(c.status, 400, `${name} (대표 사진)`);
+    assert.equal(c.body.error, '사진을 읽을 수 없습니다');
+  }
+  assert.equal(fs.readdirSync(path.join(mediaDir, 'spots', spotIds['8'])).length, before, '파일을 남기지 않는다');
+});
+
+test('URL로 풀리지 않는 경로(//[)는 400이고 서버는 계속 답한다', async () => {
+  const r = await new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: new URL(base).port, method: 'GET', path: '//[' }, (res) => {
+      let body = ''; res.on('data', (d) => { body += d; }); res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject); req.end();
+  });
+  assert.equal(r.status, 400);
+  assert.deepEqual(JSON.parse(r.body), { error: '잘못된 경로입니다' });
+  assert.equal((await api('GET', '/api/version', { auth: false, admin: false })).status, 200);
+});
+
+test('사진 크기: 인코딩 횟수는 config.imageFit.maxAttempts를 넘지 않는다', { skip: !sharp && 'sharp 없음' }, async () => {
+  const src = await noisyPhoto(1600, 1200, { seed: 5 });
+  let encodes = 0;
+  const counting = (...args) => { if (args[1]?.raw) encodes += 1; return sharp(...args); };
+  const out = await fitJpeg(counting, src, { maxEdge: 1600, quality: 80, target: 1, fit: IMAGE_FIT });
+  assert.ok(encodes <= IMAGE_FIT.maxAttempts, `${encodes} <= ${IMAGE_FIT.maxAttempts}`);
+  assert.ok(out.data.length > 1, '못 맞춰도 가장 작은 결과를 돌려준다');
+  encodes = 0;
+  await fitJpeg(counting, src, { maxEdge: 1600, quality: 80, target: 1, fit: { ...IMAGE_FIT, maxAttempts: 2 } });
+  assert.equal(encodes, 2);
 });
 
 test('코스 복제는 draft로 만들고 사진 파일을 함께 쓴다. 원본을 지워도 복제본 사진은 남는다', { skip: !sharp && 'sharp 없음' }, async () => {

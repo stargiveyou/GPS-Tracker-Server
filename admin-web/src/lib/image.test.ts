@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import rulesJson from '@contracts/rules.json'
-import { findEncoding, formatBytes, uploadTargetBytes } from './image'
+import { findEncoding, formatBytes, sizeWarningMessage, splitSizeWarning, uploadTargetBytes } from './image'
 
 // 가짜 인코더: 크기 ∝ 면적 × 품질
 const fakeEncoder = (bytesAtFull: number, fullEdge: number) => {
@@ -44,5 +44,20 @@ describe('사진 줄이기 탐색', () => {
     expect(formatBytes(512)).toBe('512B')
     expect(formatBytes(300 * 1024)).toBe('300KB')
     expect(formatBytes(1.5 * 1024 * 1024)).toBe('1.5MB')
+  })
+})
+
+describe('서버 size_warning (api.md 사진 크기 맞추기)', () => {
+  it('저장 크기, 목표 크기, 앱 데이터가 늘어난다는 설명을 담는다', () => {
+    const m = sizeWarningMessage({ bytes: 420 * 1024, target_bytes: uploadTargetBytes() })
+    expect(m).toContain('420KB')
+    expect(m).toContain(`목표 ${rulesJson.admin_warnings.upload_target_kb}KB`)
+    expect(m).toContain('앱이 받는 데이터가 늘어납니다')
+  })
+
+  it('업로드 응답에서 size_warning을 떼어 낸다', () => {
+    const w = { bytes: 400_000, target_bytes: 307_200 }
+    expect(splitSizeWarning({ id: 'i1', bytes: 400_000, size_warning: w })).toEqual({ row: { id: 'i1', bytes: 400_000 }, warning: w })
+    expect(splitSizeWarning({ id: 'i1', bytes: 1 })).toEqual({ row: { id: 'i1', bytes: 1 }, warning: null })
   })
 })

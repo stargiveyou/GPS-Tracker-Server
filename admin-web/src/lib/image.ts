@@ -1,6 +1,7 @@
 // 올리기 전에 브라우저에서 사진을 줄인다 (ngrok 월 데이터 한도). 목표 크기는 rules.json admin_warnings.upload_target_kb.
 // 서버가 긴 변 1600px JPEG로 다시 만들므로 그보다 크게 보낼 필요가 없다.
 import { rules } from './rules'
+import type { SizeWarning, Uploaded } from '../api/types'
 
 /** 서버 IMAGE_MAX_EDGE 기본값(server/src/config.mjs)과 같다. 판정 상수가 아니라 화질 상한이다 */
 export const DEFAULT_MAX_EDGE = 1600
@@ -102,4 +103,18 @@ export function formatBytes(n: number): string {
   if (n < 1024) return `${n}B`
   if (n < 1024 * 1024) return `${Math.round(n / 1024)}KB`
   return `${(n / 1024 / 1024).toFixed(1)}MB`
+}
+
+/**
+ * 서버가 목표 크기 안으로 못 맞췄을 때(응답 size_warning) 보여 줄 설명.
+ * 저장된 크기, 목표 크기, 앱이 받는 데이터가 늘어난다는 점을 담는다.
+ */
+export function sizeWarningMessage(w: SizeWarning): string {
+  return `서버에 ${formatBytes(w.bytes)}로 저장했습니다. 목표 ${formatBytes(w.target_bytes)}보다 커서 앱이 받는 데이터가 늘어납니다 (ngrok 월 데이터 한도). 무늬가 덜 복잡한 사진이나 잘라낸 사진으로 바꾸는 것을 권합니다.`
+}
+
+/** 업로드 응답에서 size_warning을 떼어 낸다 (화면 상태에는 행만 둔다) */
+export function splitSizeWarning<T extends object>(res: Uploaded<T>): { row: T; warning: SizeWarning | null } {
+  const { size_warning, ...row } = res
+  return { row: row as T, warning: size_warning ?? null }
 }

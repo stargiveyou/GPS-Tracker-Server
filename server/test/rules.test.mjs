@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   loadRules, resolveRulesPath, DEFAULT_RULES_PATH, SERVER_DIR, radiusLimits, roadProfileNames,
-  effectiveEnterRadius, effectiveExitRadius, exitViolation, findExitViolations,
+  effectiveEnterRadius, effectiveExitRadius, exitViolation, findExitViolations, uploadTargetBytes,
 } from '../src/rules.mjs';
 import { pick, spotSchema, groupSchema } from '../src/validate.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -37,9 +37,16 @@ test('rules.json이 없거나 값이 빠졌으면 이유를 담아 실패한다'
     const { exit_radius_ratio: _, ...rest } = rules;
     fs.writeFileSync(noRatio, JSON.stringify(rest));
     assert.throws(() => loadRules(noRatio), /exit_radius_ratio/);
+    const noTarget = path.join(dir, 'no-target.json');
+    fs.writeFileSync(noTarget, JSON.stringify({ ...rules, admin_warnings: { ...rules.admin_warnings, upload_target_kb: undefined } }));
+    assert.throws(() => loadRules(noTarget), /admin_warnings\.upload_target_kb/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('사진 목표 크기는 rules.json admin_warnings.upload_target_kb × 1024 바이트', () => {
+  assert.equal(uploadTargetBytes(rules), rules.admin_warnings.upload_target_kb * 1024);
 });
 
 test('반경 허용 범위는 rules.json에서: 이탈 상한 = 진입 상한 × 비율', () => {

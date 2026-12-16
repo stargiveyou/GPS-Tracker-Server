@@ -63,12 +63,19 @@ export async function readJson(req, limitBytes = 1024 * 1024) {
   }
 }
 
+// 응답은 모두 여기를 거친다 (성공, 오류, 304). Content-Length를 붙여 nginx gzip_min_length가 작은 응답을 압축하지 않게 한다.
+// HEAD는 GET과 같은 길이를 알리고 본문은 Node가 보내지 않는다. 204·304는 본문이 없으므로 Content-Length를 붙이지 않는다
+// (304에 0을 붙이면 원래 응답 길이가 0이라는 뜻이 된다, RFC 9110 8.6).
+const NO_BODY_STATUS = new Set([204, 304]);
+
 export function sendJson(res, status, body, headers = {}) {
-  const data = body === undefined ? '' : JSON.stringify(body);
+  const noBody = NO_BODY_STATUS.has(status);
+  const data = body === undefined || noBody ? '' : JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...(noBody ? {} : { 'Content-Length': Buffer.byteLength(data) }),
     ...headers,
   });
   res.end(data);

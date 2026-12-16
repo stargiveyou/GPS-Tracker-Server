@@ -44,7 +44,11 @@ function checkRules(r, filePath) {
   if (!(typeof r.exit_radius_ratio === 'number' && r.exit_radius_ratio > 1)) bad('exit_radius_ratio(1보다 큰 수)가 없습니다');
   const range = r.enter_radius_range_m;
   if (!posInt(range?.min) || !posInt(range?.max) || range.min >= range.max) bad('enter_radius_range_m { min, max }가 없습니다');
+  if (!posInt(r.admin_warnings?.upload_target_kb)) bad('admin_warnings.upload_target_kb(양의 정수)가 없습니다');
 }
+
+// 업로드 사진 목표 크기(바이트). 관리자 웹 lib/image.ts uploadTargetBytes와 같은 계산 (1KB = 1024B)
+export const uploadTargetBytes = (rules) => rules.admin_warnings.upload_target_kb * 1024;
 
 export const roadProfileNames = (rules) => Object.keys(rules.road_profiles);
 

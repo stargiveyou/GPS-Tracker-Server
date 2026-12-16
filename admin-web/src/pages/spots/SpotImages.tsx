@@ -1,8 +1,8 @@
 // 지점 사진: 여러 장 선택 → 브라우저에서 줄이기(rules.json upload_target_kb) → 업로드, 캡션, 순서, 삭제
 import { useRef, useState } from 'react'
-import { api, errorMessage, mediaUrl, type SpotImage } from '../../api'
-import { Button, useConfirm, useToast } from '../../components/ui'
-import { formatBytes, shrinkImage, uploadTargetBytes } from '../../lib/image'
+import { api, errorMessage, mediaUrl, type SizeWarning, type SpotImage } from '../../api'
+import { Alert, Button, useConfirm, useToast } from '../../components/ui'
+import { formatBytes, shrinkImage, sizeWarningMessage, splitSizeWarning, uploadTargetBytes } from '../../lib/image'
 import { reorderImages } from './spotForm'
 
 interface UploadLog {
@@ -15,7 +15,19 @@ interface UploadLog {
   height?: number
   original?: boolean
   error?: string
+  /** 서버가 목표 크기 안으로 못 맞췄을 때 (응답 size_warning) */
+  sizeWarning?: SizeWarning
 }
+
+/** 목표 크기 경고 하나. 업로드 기록은 잘라 내지만 경고는 닫을 때까지 모두 둔다 */
+interface SizeWarningItem {
+  key: number
+  name: string
+  warning: SizeWarning
+}
+
+/** 업로드 기록은 최근 것만 남긴다. 한 번에 고른 사진은 이보다 많아도 모두 보인다 */
+const UPLOAD_LOG_LIMIT = 20
 
 export function SpotImages({ spotId, images, onChange, onReload }: {
   /** 저장 전 새 지점이면 null (사진은 저장한 뒤에 올릴 수 있다) */
@@ -29,6 +41,7 @@ export function SpotImages({ spotId, images, onChange, onReload }: {
   const toast = useToast()
   const fileInput = useRef<HTMLInputElement>(null)
   const [logs, setLogs] = useState<UploadLog[]>([])
+  const [sizeWarnings, setSizeWarnings] = useState<SizeWarningItem[]>([])
   const [uploading, setUploading] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [captions, setCaptions] = useState<Record<string, string>>({})
@@ -52,17 +65,18 @@ export function SpotImages({ spotId, images, onChange, onReload }: {
     if (!files.length) return
     setUploading(true)
     const entries = files.map((f) => ({ key: ++seq.current, name: f.name, originalBytes: f.size, state: 'shrinking' as const }))
-    setLogs((xs) => [...entries, ...xs].slice(0, 20))
+    setLogs((xs) => [...entries, ...xs].slice(0, Math.max(UPLOAD_LOG_LIMIT, entries.length)))
     let list = images
     for (let i = 0; i < files.length; i++) {
       const key = entries[i].key
       try {
         const shrunk = await shrinkImage(files[i], { targetBytes: target })
         patchLog(key, { state: 'uploading', shrunkBytes: shrunk.blob.size, width: shrunk.width, height: shrunk.height, original: shrunk.original })
-        const img = await api.uploadSpotImage(id, shrunk.blob, '')
+        const { row: img, warning } = splitSizeWarning(await api.uploadSpotImage(id, shrunk.blob, ''))
         list = [...list, img]
         onChange(list)
-        patchLog(key, { state: 'done' })
+        patchLog(key, { state: 'done', ...(warning ? { sizeWarning: warning } : {}) })
+        if (warning) setSizeWarnings((ws) => [...ws, { key, name: files[i].name, warning }])
       } catch (e) {
         patchLog(key, { state: 'error', error: errorMessage(e) })
       }
@@ -155,9 +169,22 @@ export function SpotImages({ spotId, images, onChange, onReload }: {
               {l.shrunkBytes !== undefined && <> → {l.original ? '그대로' : '줄인 크기'} {formatBytes(l.shrunkBytes)} ({l.width}×{l.height})</>}
               {' · '}
               {l.state === 'shrinking' ? '줄이는 중' : l.state === 'uploading' ? '올리는 중' : l.state === 'done' ? '완료' : `실패: ${l.error}`}
+              {l.sizeWarning && <> · <span className="warning-text">목표 크기 초과 (저장 {formatBytes(l.sizeWarning.bytes)})</span></>}
             </li>
           ))}
         </ul>
+      )}
+
+      {sizeWarnings.length > 0 && (
+        <Alert
+          kind="warning"
+          title={`목표 크기보다 큰 사진 ${sizeWarnings.length}장`}
+          onClose={() => setSizeWarnings([])}
+        >
+          <ul>
+            {sizeWarnings.map((w) => <li key={w.key}><b>{w.name}</b>: {sizeWarningMessage(w.warning)}</li>)}
+          </ul>
+        </Alert>
       )}
 
       {images.length === 0 ? (

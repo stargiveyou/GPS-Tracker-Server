@@ -2,7 +2,7 @@
 import { request } from './client'
 import type {
   Bundle, Change, Group, GroupCreate, GroupDetail, GroupListItem, GroupPatch, ImagePatch, Me, Ok,
-  RecomputeResult, ResolveLinkResult, Settings, SpotCreate, SpotImage, SpotPatch, SpotWithImages, Spot,
+  RecomputeResult, ResolveLinkResult, Settings, SpotCreate, SpotImage, SpotPatch, SpotWithImages, Spot, Uploaded,
   VersionInfo,
 } from './types'
 
@@ -45,7 +45,7 @@ export const api = {
     request<RecomputeResult>('POST', `/api/admin/groups/${enc(groupId)}/routes/recompute`, { json: {} }),
   /** 대표 사진. 올리기 전에 lib/image.shrinkImage로 줄인다 */
   uploadGroupCover: (groupId: string, file: Blob) =>
-    request<Group>('POST', `/api/admin/groups/${enc(groupId)}/cover`, { file }),
+    request<Uploaded<Group>>('POST', `/api/admin/groups/${enc(groupId)}/cover`, { file }),
 
   // ---- 지점 ----
   /** 새 지점은 항상 draft, 코스 맨 끝 순서 */
@@ -60,7 +60,7 @@ export const api = {
   // ---- 사진 ----
   /** 본문 = 이미지 파일(최대 15MB). 올리기 전에 lib/image.shrinkImage로 줄인다 */
   uploadSpotImage: (spotId: string, file: Blob, caption = '') =>
-    request<SpotImage>('POST', `/api/admin/spots/${enc(spotId)}/images`, { file, query: { caption } }),
+    request<Uploaded<SpotImage>>('POST', `/api/admin/spots/${enc(spotId)}/images`, { file, query: { caption } }),
   updateImage: (id: string, patch: ImagePatch) => request<SpotImage>('PATCH', `/api/admin/images/${enc(id)}`, { json: patch }),
   deleteImage: (id: string) => request<Ok>('DELETE', `/api/admin/images/${enc(id)}`, { json: {} }),
 

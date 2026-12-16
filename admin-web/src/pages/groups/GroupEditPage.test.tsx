@@ -132,6 +132,27 @@ describe('GroupEditPage', () => {
     await waitFor(() => expect(mocks.uploadGroupCover).toHaveBeenCalledWith(GID, small))
     expect(imageMocks.shrinkImage).toHaveBeenCalledWith(file)
     await waitFor(() => expect(screen.getByRole('img').getAttribute('src')).toBe('/media/groups/g/new.jpg'))
+    expect(screen.queryByText('대표 사진이 목표 크기보다 큽니다')).toBeNull()
+  })
+
+  it('대표 사진: 서버가 목표 크기 안으로 못 맞추면(size_warning) 경고를 보여 준다', async () => {
+    const small = new Blob(['x'], { type: 'image/jpeg' })
+    imageMocks.shrinkImage.mockResolvedValue({ blob: small, width: 1600, height: 900, original: false })
+    mocks.uploadGroupCover.mockResolvedValue({
+      ...detail, cover_path: 'groups/g/new.jpg', size_warning: { bytes: 512 * 1024, target_bytes: 300 * 1024 },
+    })
+    renderPage()
+    const file = new File([new Uint8Array(2_000_000)], 'big.jpg', { type: 'image/jpeg' })
+    fireEvent.change(await screen.findByLabelText('대표 사진 파일'), { target: { files: [file] } })
+    const title = await screen.findByText('대표 사진이 목표 크기보다 큽니다')
+    const box = title.closest('.alert') as HTMLElement
+    expect(box.className).toContain('alert-warning')
+    expect(box.textContent).toContain('서버에 512KB로 저장했습니다')
+    expect(box.textContent).toContain('목표 300KB')
+    expect(box.textContent).toContain('앱이 받는 데이터가 늘어납니다')
+    expect(screen.getByRole('img').getAttribute('src')).toBe('/media/groups/g/new.jpg')
+    fireEvent.click(within(box).getByRole('button', { name: '닫기' }))
+    expect(screen.queryByText('대표 사진이 목표 크기보다 큽니다')).toBeNull()
   })
 
   it('공개 실패: 서버 메시지를 그대로', async () => {

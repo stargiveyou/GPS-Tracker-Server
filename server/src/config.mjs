@@ -16,6 +16,14 @@ export function loadConfig(env = process.env) {
     maxUploadMb: num('MAX_UPLOAD_MB', 15),
     imageMaxEdge: num('IMAGE_MAX_EDGE', 1600),
     imageQuality: num('IMAGE_QUALITY', 80),
+    imageMaxInputPixels: 16383 * 16383, // 받는 사진의 가로×세로 상한 (sharp 기본값과 같음). 넘으면 400 '해상도가 너무 큽니다'
+    // 사진 크기 맞추기 (M6 D2). 목표 크기는 rules.json admin_warnings.upload_target_kb (판정 상수가 아니라 탐색 설정)
+    imageFit: {
+      qualitySteps: [70, 60, 50], // imageQuality로 목표를 넘으면 차례로 쓰는 JPEG 품질 (높은 것부터)
+      edgeScale: 0.8,             // 가장 낮은 품질에서도 넘으면 긴 변에 곱하는 비율
+      minEdge: 800,               // 긴 변을 이보다 작게 줄이지 않는다 (px)
+      maxAttempts: 8,             // 업로드 하나에 JPEG 인코딩을 이 횟수까지만 (첫 인코딩 포함)
+    },
     routeDebounceMs: num('ROUTE_DEBOUNCE_MS', 2000),
     loginMaxFailures: num('LOGIN_MAX_FAILURES', 5),
     loginWindowMin: num('LOGIN_WINDOW_MIN', 15),

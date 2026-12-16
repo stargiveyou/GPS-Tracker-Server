@@ -179,6 +179,27 @@ Windows 쪽 사정:
   - `brew services`로 사용자 권한으로 돌리는지 확인한다.
   - 아니면 `~/gps`의 읽기 권한을 확인한다.
 
+### 6-1. 응답 압축 (M6 D2b, 2026-12-17)
+
+- [ ] `server/nginx/gps.conf`의 gzip 여섯 줄(`gzip on` ~ `gzip_vary on`)을 기존 server 블록에 넣는다. `location /api/` 안의 `set $gps_if_none_match ...`, `if (...)`, `proxy_set_header If-None-Match ...` 세 부분도 함께 옮긴다. 그다음 `nginx -t && nginx -s reload`
+- [ ] 관리자 웹 JS 압축: `curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' http://127.0.0.1:8080/assets/$(ls ~/gps/admin-web/dist/assets | grep '^index-.*\.js$')` → `Content-Encoding: gzip`, `Vary: Accept-Encoding`
+- [ ] 묶음 압축과 약한 ETag (공개 코스가 있어 묶음이 1KB를 넘을 때만): `curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' http://127.0.0.1:8080/api/bundle` → `Content-Encoding: gzip`, `ETag: W/"v<버전>"`
+- [ ] 작은 API 응답은 압축하지 않음: `curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' http://127.0.0.1:8080/api/version` → `Content-Encoding` 없음, `Content-Length` 있음
+- [ ] 압축을 안 받는 클라이언트: `curl -s -o /dev/null -D - http://127.0.0.1:8080/api/bundle` → `Content-Encoding` 없음, `ETag: "v<버전>"`
+- [ ] 앱 방식 304: `V=$(curl -s http://127.0.0.1:8080/api/version | sed -E 's/.*"version":([0-9]+).*/\1/'); curl -s -o /dev/null -w '%{http_code}\n' -H 'Accept-Encoding: gzip' -H "If-None-Match: \"v$V\"" http://127.0.0.1:8080/api/bundle` → `304`
+- [ ] 약한 ETag를 돌려보내도 304: 위 명령에서 `-H "If-None-Match: W/\"v$V\""` → `304`
+- [ ] 사진은 압축하지 않음: `curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' -H 'ngrok-skip-browser-warning: 1' https://<도메인>/media/<저장된 사진 경로>` → `Content-Encoding` 없음, `Content-Type: image/jpeg`
+- [ ] ngrok을 거쳐서도 압축됨 (묶음이 1KB를 넘을 때만): `curl -s -o /dev/null -D - -H 'Accept-Encoding: gzip' -H 'ngrok-skip-browser-warning: 1' https://<도메인>/api/bundle` → `Content-Encoding: gzip`
+
+### 6-2. 보안 헤더와 오류 처리 (M6 D2 마무리, 2026-12-17)
+
+- [ ] `server/nginx/gps.conf`의 `/assets/`와 `/media/` location 안 보안 헤더 세 줄(X-Content-Type-Options, X-Frame-Options, Referrer-Policy)도 옮겨 넣는다. 그다음 `nginx -t && nginx -s reload`
+- [ ] 관리자 웹 JS: `curl -s -o /dev/null -D - http://127.0.0.1:8080/assets/$(ls ~/gps/admin-web/dist/assets | grep '^index-.*\.js$')` → `X-Frame-Options: DENY`, `Referrer-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, immutable`
+- [ ] 사진: `curl -s -o /dev/null -D - http://127.0.0.1:8080/media/<저장된 사진 경로>` → 보안 헤더 세 개, `Content-Type: image/jpeg`
+- [ ] 없는 사진: `curl -s -o /dev/null -D - http://127.0.0.1:8080/media/none.jpg` → 404, 보안 헤더 세 개
+- [ ] `/`와 `/api/version`에도 보안 헤더 세 개가 그대로 있음: `curl -s -o /dev/null -D - http://127.0.0.1:8080/` , `curl -s -o /dev/null -D - http://127.0.0.1:8080/api/version`
+- [ ] 잘못된 경로에도 API가 죽지 않음: `printf 'GET //[ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' | nc 127.0.0.1 8787` → `400`, 이어서 `curl -s http://127.0.0.1:8787/api/version` 이 응답함
+
 ---
 
 ## 7. ngrok 도메인으로 확인

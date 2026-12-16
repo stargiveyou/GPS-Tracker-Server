@@ -147,6 +147,20 @@ export interface SpotCreate {
 export type SpotPatch = Partial<Pick<Spot,
   'code' | 'name' | 'summary' | 'body' | 'lat' | 'lng' | 'enter_radius' | 'exit_radius' | 'cluster_key' | 'status'>>
 
+/**
+ * 서버가 사진을 목표 크기(rules.json admin_warnings.upload_target_kb) 안으로 못 맞췄을 때
+ * 업로드 성공 응답에 붙는다 (contracts/api.md '사진 크기 맞추기'). 목표 안이면 없다.
+ */
+export interface SizeWarning {
+  /** 저장된 크기 */
+  bytes: number
+  /** 목표 크기 */
+  target_bytes: number
+}
+
+/** 사진 업로드 응답 (POST spots/:id/images, POST groups/:id/cover) */
+export type Uploaded<T> = T & { size_warning?: SizeWarning }
+
 export type ImagePatch = Partial<Pick<SpotImage, 'caption' | 'sort_order'>>
 
 // ---- 공개 API (앱용, 관리자 웹에서는 앱 미리보기 확인에만 쓸 수 있다) -----------------

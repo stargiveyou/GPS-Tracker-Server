@@ -4,8 +4,13 @@ import { haversine, simplifyPath } from '../src/geo.mjs';
 import { buildLegs } from '../src/services/routes.mjs';
 import { extractCoords } from '../src/services/links.mjs';
 import { splitSql } from '../src/migrate.mjs';
-import { clientIp } from '../src/http.mjs';
+import { clientIp, sendJson } from '../src/http.mjs';
 import { hashPassword, verifyPassword } from '../src/auth.mjs';
+import { createMediaStore } from '../src/services/media.mjs';
+import { loadConfig } from '../src/config.mjs';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 test('하버사인: 6-2와 5는 약 25m', () => {
   const d = haversine({ lat: 36.525462, lng: 126.594953 }, { lat: 36.525562, lng: 126.595203 });
@@ -49,4 +54,81 @@ test('비밀번호 해시 확인', async () => {
   assert.ok(await verifyPassword('correct-horse-battery', h));
   assert.ok(!(await verifyPassword('wrong', h)));
   await assert.rejects(hashPassword('short'));
+});
+
+// 원시 요청: 응답 헤더와 받은 본문 바이트를 그대로 본다
+function rawRequest(port, method, path = '/') {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path }, (res) => {
+      const chunks = []; res.on('data', (d) => chunks.push(d));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+    });
+    req.on('error', reject); req.end();
+  });
+}
+
+test('sendJson은 Content-Length를 붙인다 (nginx gzip_min_length). HEAD는 같은 길이에 본문 없음, 304는 길이 없음', async () => {
+  const body = { error: '없는 경로입니다', n: 1 };
+  const server = http.createServer((req, res) => {
+    if (req.url === '/304') return sendJson(res, 304, undefined, { ETag: '"v5"' });
+    if (req.url === '/204') return sendJson(res, 204, { ignored: true });
+    return sendJson(res, req.url === '/404' ? 404 : 200, body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  try {
+    const expected = Buffer.byteLength(JSON.stringify(body));
+    for (const p of ['/', '/404']) {
+      const r = await rawRequest(port, 'GET', p);
+      assert.equal(Number(r.headers['content-length']), expected, p);
+      assert.equal(r.headers['transfer-encoding'], undefined, `${p}: chunked가 아니다`);
+      assert.deepEqual(JSON.parse(r.body), body);
+    }
+    const head = await rawRequest(port, 'HEAD');
+    assert.equal(Number(head.headers['content-length']), expected, 'HEAD는 GET과 같은 길이를 알린다');
+    assert.equal(head.body, '');
+    const nm = await rawRequest(port, 'GET', '/304');
+    assert.equal(nm.status, 304);
+    assert.equal(nm.headers['content-length'], undefined, '304에는 Content-Length가 없다');
+    assert.equal(nm.headers.etag, '"v5"');
+    assert.equal(nm.body, '');
+    const nc = await rawRequest(port, 'GET', '/204');
+    assert.equal(nc.status, 204);
+    assert.equal(nc.headers['content-length'], undefined);
+    assert.equal(nc.body, '');
+  } finally {
+    server.close();
+  }
+});
+
+test('사진 설정 검사: IMAGE_QUALITY는 1~100 정수, IMAGE_MAX_EDGE는 양의 정수', () => {
+  const c = loadConfig({});
+  const make = (over) => createMediaStore({
+    mediaDir: '.', maxEdge: c.imageMaxEdge, quality: c.imageQuality, maxInputPixels: c.imageMaxInputPixels,
+    targetBytes: 300 * 1024, fit: c.imageFit, sharpImpl: {}, ...over,
+  });
+  assert.ok(make({}).saveImage, '기본 설정은 통과');
+  assert.ok(make({ quality: 1 }) && make({ quality: 100 }) && make({ maxEdge: 1 }));
+  for (const quality of [0, 101, 80.5, NaN, undefined, '80']) {
+    assert.throws(() => make({ quality }), /IMAGE_QUALITY는 1~100 정수/, String(quality));
+  }
+  for (const maxEdge of [0, -1, 1600.5, NaN, undefined]) {
+    assert.throws(() => make({ maxEdge }), /IMAGE_MAX_EDGE는 양의 정수/, String(maxEdge));
+  }
+  assert.throws(() => make({ maxInputPixels: 0 }), /imageMaxInputPixels/);
+  assert.equal(loadConfig({ IMAGE_QUALITY: 'abc' }).imageQuality, NaN, '숫자가 아니면 NaN → 위 검사에서 막힌다');
+});
+
+test('사진 설정이 잘못되면 서버가 DB에 붙기 전에 시작하지 않는다', async () => {
+  const serverJs = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
+  for (const [key, value] of [['IMAGE_QUALITY', '0'], ['IMAGE_QUALITY', '120'], ['IMAGE_MAX_EDGE', '-5'], ['IMAGE_MAX_EDGE', 'big']]) {
+    const p = spawn(process.execPath, [serverJs], {
+      env: { ...process.env, [key]: value, DATABASE_URL: 'postgres://127.0.0.1:1/none', RULES_PATH: '' },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let err = ''; p.stderr.on('data', (d) => { err += d; });
+    const code = await new Promise((r) => p.on('exit', r));
+    assert.equal(code, 1, `${key}=${value}`);
+    assert.match(err, new RegExp(`서버를 시작하지 않습니다.*${key}`), err);
+  }
 });
